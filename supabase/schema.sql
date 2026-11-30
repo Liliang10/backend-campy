@@ -706,6 +706,15 @@ create policy "product_images_staff_insert"
     and public.current_user_role() in ('admin', 'petugas')
   );
 
+drop policy if exists "product_images_return_insert" on storage.objects;
+create policy "product_images_return_insert"
+  on storage.objects for insert
+  with check (
+    bucket_id = 'product-images'
+    and auth.uid() is not null
+    and name like 'return-%'
+  );
+
 drop policy if exists "product_images_staff_update" on storage.objects;
 create policy "product_images_staff_update"
   on storage.objects for update

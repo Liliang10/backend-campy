@@ -2,6 +2,33 @@ const crypto = require('crypto');
 const { supabase } = require('../config/supabase');
 const { storeImage } = require('./uploadController');
 
+function normalizeOrderId(rawId) {
+  let id = String(rawId || '').trim();
+  try {
+    id = decodeURIComponent(id);
+  } catch (_) {}
+  return id;
+}
+
+async function findOrderById(client, rawId, extraQuery) {
+  const id = normalizeOrderId(rawId);
+  const candidateIds = id.startsWith('#') ? [id, id.slice(1)] : [id, `#${id}`];
+
+  for (const candidateId of candidateIds) {
+    const query = client
+      .from('orders')
+      .select(extraQuery || '*')
+      .eq('id', candidateId)
+      .maybeSingle();
+
+    const result = await query;
+    if (result.error) return result;
+    if (result.data) return { data: result.data, error: null, resolvedId: candidateId };
+  }
+
+  return { data: null, error: null, resolvedId: id };
+}
+
 /**
  * Direct fallback for creating order when RPC function is not installed in Supabase
  */
@@ -392,20 +419,13 @@ async function getOrders(req, res) {
  */
 async function getOrderById(req, res) {
   try {
-    const { id } = req.params;
+    const id = normalizeOrderId(req.params.id);
     const client = req.supabase || supabase;
     const isStaff = ['admin', 'petugas'].includes(req.userRole);
 
-    let query = client
-      .from('orders')
-      .select('*')
-      .eq('id', id);
-
-    if (!isStaff) {
-      query = query.eq('user_id', req.user.id);
-    }
-
-    const { data, error } = await query.maybeSingle();
+    const found = await findOrderById(client, id);
+    const data = found.data;
+    const error = found.error;
 
     if (error) {
       return res.status(400).json({
@@ -415,19 +435,20 @@ async function getOrderById(req, res) {
       });
     }
 
-    if (!data) {
+    if (!data || (!isStaff && data.user_id !== req.user.id)) {
       return res.status(404).json({
         success: false,
         message: 'Pesanan tidak ditemukan.',
       });
     }
 
+    const resolvedId = found.resolvedId;
     let items = [];
     try {
       const { data: itemRows } = await client
         .from('order_items')
         .select('*')
-        .eq('order_id', id);
+        .eq('order_id', resolvedId);
       if (itemRows) items = itemRows;
     } catch (_) {}
 
@@ -473,7 +494,7 @@ async function getOrderById(req, res) {
 
 async function uploadReturnPhoto(req, res) {
   try {
-    const { id } = req.params;
+    const id = normalizeOrderId(req.params.id);
     if (!req.file) {
       return res.status(400).json({
         success: false,
@@ -482,11 +503,10 @@ async function uploadReturnPhoto(req, res) {
     }
 
     const client = req.supabase || supabase;
-    const { data: order, error: orderError } = await client
-      .from('orders')
-      .select('id, user_id, status, return_status')
-      .eq('id', id)
-      .maybeSingle();
+    const found = await findOrderById(client, id, 'id, user_id, status, return_status');
+    const order = found.data;
+    const orderError = found.error;
+    const resolvedId = found.resolvedId;
 
     if (orderError) {
       return res.status(400).json({
@@ -515,22 +535,51 @@ async function uploadReturnPhoto(req, res) {
     }
 
     const { url } = await storeImage(req.file, req, 'return');
-    const { data, error } = await client.rpc('submit_order_return', {
-      p_order_id: id,
+
+    // Coba RPC dulu, lalu fallback ke direct update jika RPC tidak ada
+    let returnData = null;
+    const { data: rpcData, error: rpcError } = await client.rpc('submit_order_return', {
+      p_order_id: resolvedId,
       p_photo_url: url,
     });
 
-    if (error) {
-      return res.status(400).json({
-        success: false,
-        message: error.message || 'Gagal mengajukan pengembalian.',
-      });
+    if (rpcError) {
+      // Jika RPC tidak ada (PGRST202 / 42883), lakukan direct update sebagai fallback
+      const rpcMissing = rpcError.code === 'PGRST202' || rpcError.code === '42883' ||
+        (rpcError.message && rpcError.message.includes('function') && rpcError.message.includes('does not exist'));
+      if (rpcMissing) {
+        console.warn('RPC submit_order_return tidak ditemukan, menggunakan direct update sebagai fallback.');
+        const { data: updateData, error: updateErr } = await client
+          .from('orders')
+          .update({
+            return_photo_url: url,
+            return_status: 'pending_review',
+          })
+          .eq('id', resolvedId)
+          .select()
+          .single();
+
+        if (updateErr) {
+          return res.status(400).json({
+            success: false,
+            message: updateErr.message || 'Gagal mengajukan pengembalian.',
+          });
+        }
+        returnData = updateData;
+      } else {
+        return res.status(400).json({
+          success: false,
+          message: rpcError.message || 'Gagal mengajukan pengembalian.',
+        });
+      }
+    } else {
+      returnData = rpcData;
     }
 
     return res.status(200).json({
       success: true,
       message: 'Foto pengembalian berhasil dikirim untuk dikonfirmasi petugas.',
-      data,
+      data: returnData,
     });
   } catch (err) {
     console.error('Upload return photo error:', err);
@@ -544,7 +593,7 @@ async function uploadReturnPhoto(req, res) {
 
 async function reviewOrderReturn(req, res) {
   try {
-    const { id } = req.params;
+    const id = normalizeOrderId(req.params.id);
     const decision = String(req.body.decision || '').toLowerCase();
     if (!['admin', 'petugas', 'super_admin', 'superadmin'].includes(req.userRole)) {
       return res.status(403).json({
@@ -560,8 +609,23 @@ async function reviewOrderReturn(req, res) {
     }
 
     const client = req.supabase || supabase;
+    const found = await findOrderById(client, id, 'id');
+    if (found.error) {
+      return res.status(400).json({
+        success: false,
+        message: 'Gagal memeriksa pesanan.',
+        error: found.error.message,
+      });
+    }
+    if (!found.data) {
+      return res.status(404).json({
+        success: false,
+        message: 'Pesanan tidak ditemukan.',
+      });
+    }
+
     const { data, error } = await client.rpc('review_order_return', {
-      p_order_id: id,
+      p_order_id: found.resolvedId,
       p_decision: decision,
     });
     if (error) {
@@ -595,7 +659,7 @@ async function reviewOrderReturn(req, res) {
  */
 async function updateOrderStatus(req, res) {
   try {
-    const { id } = req.params;
+    const id = normalizeOrderId(req.params.id);
     const { status } = req.body;
     const client = req.supabase || supabase;
     const isStaff = ['admin', 'petugas'].includes(req.userRole);
@@ -623,10 +687,18 @@ async function updateOrderStatus(req, res) {
       });
     }
 
+    const found = await findOrderById(client, id, 'id');
+    if (!found.data) {
+      return res.status(404).json({
+        success: false,
+        message: 'Pesanan tidak ditemukan atau Anda tidak memiliki izin.',
+      });
+    }
+
     let query = client
       .from('orders')
       .update({ status: targetStatus })
-      .eq('id', id);
+      .eq('id', found.resolvedId);
 
     if (!isStaff) {
       query = query.eq('user_id', req.user.id);

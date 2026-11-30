@@ -107,7 +107,15 @@ async function storeImage(file, req, prefix = 'product') {
     console.warn('Supabase storage exception, using local URL fallback:', storageErr.message);
   }
 
-  // 3. Use public Supabase URL if available, otherwise local URL
+  // 3. Untuk foto pengembalian (return), wajib gunakan Supabase URL karena
+  //    URL lokal Railway bersifat ephemeral dan hilang saat restart/redeploy.
+  if (!publicUrl && prefix === 'return') {
+    throw new Error(
+      'Gagal menyimpan foto ke penyimpanan cloud. Pastikan koneksi stabil dan coba lagi.',
+    );
+  }
+
+  // Untuk prefix lain, gunakan URL lokal sebagai fallback
   return {
     url: publicUrl || localUrl,
     filename,

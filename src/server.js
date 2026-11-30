@@ -149,7 +149,34 @@ function startServer(portToTry) {
 }
 
 if (process.env.NODE_ENV !== 'test') {
-  startServer(defaultPort);
+  const server = startServer(defaultPort);
+
+  // Keep-alive: ping endpoint /health setiap 10 menit agar Railway tidak sleep
+  if (process.env.NODE_ENV === 'production') {
+    const https = require('https');
+    const http = require('http');
+    const keepAliveUrl = process.env.RAILWAY_PUBLIC_DOMAIN
+      ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}/health`
+      : null;
+
+    if (keepAliveUrl) {
+      setInterval(() => {
+        try {
+          const lib = keepAliveUrl.startsWith('https') ? https : http;
+          lib.get(keepAliveUrl, (res) => {
+            console.log(`[Keep-alive] ping ${keepAliveUrl} → ${res.statusCode}`);
+          }).on('error', (err) => {
+            console.warn('[Keep-alive] ping error:', err.message);
+          });
+        } catch (e) {
+          console.warn('[Keep-alive] exception:', e.message);
+        }
+      }, 10 * 60 * 1000); // setiap 10 menit
+      console.log(`⏰ Keep-alive aktif → ${keepAliveUrl} (setiap 10 menit)`);
+    } else {
+      console.warn('⚠️  RAILWAY_PUBLIC_DOMAIN tidak di-set. Keep-alive dinonaktifkan.');
+    }
+  }
 }
 
 module.exports = app;
