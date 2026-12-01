@@ -16,6 +16,7 @@ const adminRoutes = require('./routes/adminRoutes');
 const petugasRoutes = require('./routes/petugasRoutes');
 const uploadRoutes = require('./routes/uploadRoutes');
 const aiRoutes = require('./routes/aiRoutes');
+const paymentRoutes = require('./routes/paymentRoutes');
 const { errorHandler, notFoundHandler } = require('./middlewares/errorHandler');
 
 const app = express();
@@ -81,6 +82,11 @@ app.get('/', (req, res) => {
         list: 'GET /api/transactions',
         detail: 'GET /api/transactions/:id',
       },
+      payment: {
+        createToken: 'POST /api/payment/create-token',
+        notification: 'POST /api/payment/notification (Midtrans webhook)',
+        checkStatus: 'GET /api/payment/status/:midtransOrderId',
+      },
       wishlist: {
         list: 'GET /api/wishlist',
         add: 'POST /api/wishlist',
@@ -120,6 +126,7 @@ app.use('/api/admins', adminRoutes);
 app.use('/api/petugas', petugasRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/ai', aiRoutes);
+app.use('/api/payment', paymentRoutes);
 
 // 404 & Error Handling
 app.use(notFoundHandler);

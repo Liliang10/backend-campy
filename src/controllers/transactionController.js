@@ -37,6 +37,10 @@ async function createTransaction(req, res) {
       payment_method,
       status = 'success',
       recipient,
+      transactionId,
+      transaction_id,
+      failureReason,
+      failure_reason,
     } = req.body;
 
     const ordId = orderId || order_id;
@@ -75,10 +79,10 @@ async function createTransaction(req, res) {
     // Force verified amount directly from order.total
     const verifiedAmount = order.total || order.subtotal || 0;
     const payStatus = String(status).toLowerCase();
-    if (!['success', 'failed'].includes(payStatus)) {
+    if (!['success', 'paid', 'failed', 'pending', 'challenge', 'cancel', 'deny', 'expire'].includes(payStatus)) {
       return res.status(400).json({
         success: false,
-        message: 'Status transaksi harus success atau failed.',
+        message: 'Status transaksi tidak valid.',
       });
     }
 
@@ -96,6 +100,8 @@ async function createTransaction(req, res) {
       status: payStatus,
       payment_method: payMethod,
       recipient: trxRecipient,
+      ...(transactionId || transaction_id ? { midtrans_transaction_id: transactionId || transaction_id } : {}),
+      ...(failureReason || failure_reason ? { failure_reason: failureReason || failure_reason } : {}),
     };
 
     const { data, error } = await client
