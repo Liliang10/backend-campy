@@ -1,5 +1,6 @@
 const { supabase } = require('../config/supabase');
 const { getUserRoleAndRecord } = require('../utils/userRoleHelper');
+const { storeImage } = require('./uploadController');
 
 /**
  * Register a new user
@@ -467,32 +468,38 @@ async function updateProfile(req, res) {
       }
     } catch (_) {}
 
-    const { data, error } = await client
+    let { data, error } = await client
       .from(targetTable)
       .update(updates)
       .eq('id', userId)
       .select()
       .maybeSingle();
 
+    // Jika baris user belum ada di tabel role (mis. akun lama), buat via upsert
+    if (!error && !data && targetTable === 'users') {
+      const upsertRes = await client
+        .from('users')
+        .upsert(
+          {
+            id: userId,
+            email: req.user.email,
+            role: 'user',
+            ...updates,
+          },
+          { onConflict: 'id' },
+        )
+        .select()
+        .maybeSingle();
+      data = upsertRes.data;
+      error = upsertRes.error;
+    }
+
     if (error) {
-      console.warn(`updateProfile warning on table ${targetTable}:`, error.message);
-      // Return 200 with sanitized response
-      return res.status(200).json({
-        success: true,
-        message: 'Profil berhasil diperbarui.',
-        data: {
-          id: userId,
-          email: req.user.email,
-          full_name: newName || req.user.user_metadata?.name || '',
-          name: newName || req.user.user_metadata?.name || '',
-          username: newName || req.user.user_metadata?.name || '',
-          phone: phone !== undefined ? phone : (req.user.user_metadata?.phone || ''),
-          address: address || '',
-          avatar_url: avatar_url || null,
-          detail: detail !== undefined ? detail : (req.user.user_metadata?.detail || ''),
-          location: location !== undefined ? location : (req.user.user_metadata?.location || ''),
-          role: userRole,
-        },
+      console.warn(`updateProfile error on table ${targetTable}:`, error.message);
+      return res.status(400).json({
+        success: false,
+        message: 'Gagal memperbarui profil di database.',
+        error: error.message,
       });
     }
 
@@ -573,6 +580,84 @@ async function changePassword(req, res) {
   }
 }
 
+/**
+ * Upload avatar / profile photo for the current authenticated user
+ * POST /api/auth/avatar
+ */
+async function uploadAvatar(req, res) {
+  try {
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        message: 'Silakan pilih foto profil yang akan diunggah.',
+      });
+    }
+
+    const userId = req.user.id;
+    const client = req.supabase || supabase;
+    const userRole = req.userRole || req.user.user_metadata?.role || 'user';
+    const targetTable = req.userTable || (['admin', 'super_admin', 'superadmin'].includes(userRole) ? 'admin' : (userRole === 'petugas' ? 'petugas' : 'users'));
+
+    const { url } = await storeImage(req.file, req, 'avatar');
+
+    let { data, error } = await client
+      .from(targetTable)
+      .update({
+        avatar_url: url,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', userId)
+      .select()
+      .maybeSingle();
+
+    if (!error && !data && targetTable === 'users') {
+      const upsertRes = await client
+        .from('users')
+        .upsert(
+          {
+            id: userId,
+            email: req.user.email,
+            role: 'user',
+            full_name: req.user.user_metadata?.name || '',
+            name: req.user.user_metadata?.name || '',
+            avatar_url: url,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'id' },
+        )
+        .select()
+        .maybeSingle();
+      data = upsertRes.data;
+      error = upsertRes.error;
+    }
+
+    if (error) {
+      return res.status(400).json({
+        success: false,
+        message: 'Gagal menyimpan foto profil.',
+        error: error.message,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Foto profil berhasil diperbarui.',
+      data: {
+        url,
+        avatar_url: url,
+        profile: data,
+      },
+    });
+  } catch (err) {
+    console.error('uploadAvatar error:', err);
+    return res.status(500).json({
+      success: false,
+      message: 'Terjadi kesalahan saat mengunggah foto profil.',
+      error: err.message,
+    });
+  }
+}
+
 module.exports = {
   register,
   login,
@@ -580,5 +665,6 @@ module.exports = {
   refreshSession,
   getProfile,
   updateProfile,
+  uploadAvatar,
   changePassword,
 };
