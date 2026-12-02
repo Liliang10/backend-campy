@@ -7,14 +7,30 @@ const { supabase } = require('../config/supabase');
  */
 async function calculateCheckout(req, res) {
   try {
-    const { deliveryMethod = 'pickup', delivery_method, items = [] } = req.body;
+    const {
+      deliveryMethod = 'pickup',
+      delivery_method,
+      rentalDurationDays,
+      rental_duration_days,
+      items = [],
+    } = req.body;
     const client = req.supabase || supabase;
 
     const dMethod = String(deliveryMethod || delivery_method || 'pickup').toLowerCase();
+    const durationDays = Number.parseInt(
+      rentalDurationDays ?? rental_duration_days ?? 1,
+      10,
+    );
     if (!['pickup', 'delivery'].includes(dMethod)) {
       return res.status(400).json({
         success: false,
         message: 'Metode pengiriman harus pickup atau delivery.',
+      });
+    }
+    if (!Number.isInteger(durationDays) || durationDays < 1 || durationDays > 365) {
+      return res.status(400).json({
+        success: false,
+        message: 'Durasi sewa harus antara 1 sampai 365 hari.',
       });
     }
     if (!Array.isArray(items) || items.length === 0) {
@@ -61,7 +77,7 @@ async function calculateCheckout(req, res) {
         });
       }
 
-      const itemSubtotal = product.price * qty;
+      const itemSubtotal = product.price * qty * durationDays;
       subtotal += itemSubtotal;
       itemsCount += qty;
       verifiedItems.push({
@@ -69,6 +85,7 @@ async function calculateCheckout(req, res) {
         name: product.name,
         price: product.price,
         qty,
+        rentalDurationDays: durationDays,
         subtotal: itemSubtotal,
         availableStock: product.stock,
       });
@@ -80,6 +97,7 @@ async function calculateCheckout(req, res) {
       success: true,
       data: {
         deliveryMethod: isDelivery ? 'delivery' : 'pickup',
+        rentalDurationDays: durationDays,
         deliveryFee,
         subtotal,
         total,

@@ -354,7 +354,7 @@ begin
       v_first_unit_price := v_prod.price;
     end if;
 
-    v_subtotal := v_subtotal + (v_prod.price * v_qty);
+    v_subtotal := v_subtotal + (v_prod.price * v_qty * p_rental_duration_days);
   end loop;
 
   v_total := v_subtotal + v_delivery_fee;

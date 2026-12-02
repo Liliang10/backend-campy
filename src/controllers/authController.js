@@ -1,4 +1,4 @@
-const { supabase } = require('../config/supabase');
+const { supabase, getAuthenticatedClient } = require('../config/supabase');
 const { getUserRoleAndRecord } = require('../utils/userRoleHelper');
 const { storeImage } = require('./uploadController');
 
@@ -154,7 +154,8 @@ async function login(req, res) {
     }
 
     // Fetch user info from role-specific tables (admin, petugas, or users)
-    const { role, profile } = await getUserRoleAndRecord(supabase, data.user.id);
+    const authClient = getAuthenticatedClient(data.session.access_token);
+    const { role, profile } = await getUserRoleAndRecord(authClient, data.user.id);
     const resolvedRole = role || data.user.user_metadata?.role || 'user';
 
     return res.status(200).json({

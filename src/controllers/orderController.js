@@ -79,7 +79,7 @@ async function createOrderDirect(req, res, {
         });
       }
 
-      subtotal += p.price * item.qty;
+      subtotal += p.price * item.qty * rentalDurationDays;
       verifiedItems.push({
         product_id: p.id,
         product_name: p.name,
