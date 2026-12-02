@@ -389,6 +389,8 @@ async function getProfile(req, res) {
         phone,
         role: userRole,
         address: data?.address || '',
+        latitude: data?.latitude ?? null,
+        longitude: data?.longitude ?? null,
         avatar_url: data?.avatar_url || null,
         detail,
         location,
@@ -413,7 +415,7 @@ async function updateProfile(req, res) {
     const client = req.supabase || supabase;
     const userRole = req.userRole || req.user.user_metadata?.role || 'user';
     const targetTable = req.userTable || (['admin', 'super_admin', 'superadmin'].includes(userRole) ? 'admin' : (userRole === 'petugas' ? 'petugas' : 'users'));
-    const { full_name, name, username, phone, address, avatar_url, detail, location, new_password, password } = req.body;
+    const { full_name, name, username, phone, address, latitude, longitude, avatar_url, detail, location, new_password, password } = req.body;
 
     const updates = {
       updated_at: new Date().toISOString(),
@@ -435,6 +437,8 @@ async function updateProfile(req, res) {
 
     if (targetTable === 'users') {
       if (address !== undefined) updates.address = address;
+      if (latitude !== undefined) updates.latitude = latitude;
+      if (longitude !== undefined) updates.longitude = longitude;
     }
     if (avatar_url !== undefined) updates.avatar_url = avatar_url;
 

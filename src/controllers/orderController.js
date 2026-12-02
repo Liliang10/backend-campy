@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { supabase } = require('../config/supabase');
 const { storeImage } = require('./uploadController');
+const { calculateDistanceFromStore } = require('./locationController');
 
 function normalizeOrderId(rawId) {
   let id = String(rawId || '').trim();
@@ -81,6 +82,10 @@ async function createOrderDirect(req, res, {
   pMethod,
   address,
   rentalDurationDays,
+  deliveryLat,
+  deliveryLng,
+  deliveryDistanceKm,
+  computedDeliveryFee,
 }) {
   try {
     const client = req.supabase || supabase;
@@ -132,7 +137,9 @@ async function createOrderDirect(req, res, {
       });
     }
 
-    const deliveryFee = dMethod === 'delivery' ? 20000 : 0;
+    const deliveryFee = dMethod === 'delivery'
+      ? (computedDeliveryFee ?? 10000)
+      : 0;
     const total = subtotal + deliveryFee;
     const orderId = `#ORD-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
 
@@ -175,6 +182,9 @@ async function createOrderDirect(req, res, {
       delivery_method: dMethod,
       delivery_fee: deliveryFee,
       total,
+      ...(dMethod === 'delivery' && deliveryLat != null ? { delivery_lat: deliveryLat } : {}),
+      ...(dMethod === 'delivery' && deliveryLng != null ? { delivery_lng: deliveryLng } : {}),
+      ...(dMethod === 'delivery' && deliveryDistanceKm != null ? { delivery_distance_km: deliveryDistanceKm } : {}),
       date: dateRange,
       status: 'active',
       location,
@@ -259,12 +269,20 @@ async function createOrder(req, res) {
       rental_duration_days,
       deliveryAddress,
       delivery_address,
+      deliveryLat,
+      delivery_lat,
+      deliveryLng,
+      delivery_lng,
       location,
     } = req.body;
 
     const dMethod = String(deliveryMethod || delivery_method || 'pickup').toLowerCase();
     const pMethod = paymentMethod || payment_method || 'BCA';
     const address = deliveryAddress || delivery_address || location || null;
+    const rawLat = deliveryLat ?? delivery_lat;
+    const rawLng = deliveryLng ?? delivery_lng;
+    const parsedLat = rawLat != null && Number.isFinite(Number(rawLat)) ? Number(rawLat) : null;
+    const parsedLng = rawLng != null && Number.isFinite(Number(rawLng)) ? Number(rawLng) : null;
     const durationDays = Number.parseInt(
       rentalDurationDays ?? rental_duration_days ?? 1,
       10,
@@ -302,6 +320,15 @@ async function createOrder(req, res) {
       quantities.set(productId, (quantities.get(productId) || 0) + qty);
     }
 
+    let distInfo = null;
+    if (dMethod === 'delivery' && parsedLat != null && parsedLng != null) {
+      try {
+        distInfo = await calculateDistanceFromStore(parsedLat, parsedLng);
+      } catch (distErr) {
+        console.warn('calculateDistanceFromStore warning:', distErr.message);
+      }
+    }
+
     const mappedItems = [...quantities].map(([product_id, qty]) => ({ product_id, qty }));
     const { data: rpcData, error: rpcError } = await req.supabase.rpc('create_order', {
       p_items: mappedItems,
@@ -321,6 +348,10 @@ async function createOrder(req, res) {
           pMethod,
           address,
           rentalDurationDays: durationDays,
+          deliveryLat: parsedLat,
+          deliveryLng: parsedLng,
+          deliveryDistanceKm: distInfo?.distanceKm ?? null,
+          computedDeliveryFee: distInfo?.deliveryFee ?? null,
         });
       }
 
@@ -336,6 +367,28 @@ async function createOrder(req, res) {
         success: false,
         message: 'Database tidak mengembalikan data pesanan.',
       });
+    }
+
+    // Sesuaikan ongkir berbasis jarak Google Maps (Rp 10.000 / 10 km) setelah order dibuat
+    if (dMethod === 'delivery' && distInfo) {
+      const updatedTotal = Number(rpcData.subtotal || 0) + distInfo.deliveryFee;
+      try {
+        await req.supabase
+          .from('orders')
+          .update({
+            delivery_fee: distInfo.deliveryFee,
+            total: updatedTotal,
+            delivery_lat: parsedLat,
+            delivery_lng: parsedLng,
+            delivery_distance_km: distInfo.distanceKm,
+          })
+          .eq('id', rpcData.id);
+        rpcData.delivery_fee = distInfo.deliveryFee;
+        rpcData.total = updatedTotal;
+        rpcData.delivery_distance_km = distInfo.distanceKm;
+      } catch (updErr) {
+        console.warn('Could not update distance-based delivery fee on order:', updErr.message);
+      }
     }
 
     return res.status(201).json({

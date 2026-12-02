@@ -17,6 +17,7 @@ const petugasRoutes = require('./routes/petugasRoutes');
 const uploadRoutes = require('./routes/uploadRoutes');
 const aiRoutes = require('./routes/aiRoutes');
 const paymentRoutes = require('./routes/paymentRoutes');
+const locationRoutes = require('./routes/locationRoutes');
 const { errorHandler, notFoundHandler } = require('./middlewares/errorHandler');
 
 const app = express();
@@ -127,6 +128,7 @@ app.use('/api/petugas', petugasRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/ai', aiRoutes);
 app.use('/api/payment', paymentRoutes);
+app.use('/api/location', locationRoutes);
 
 // 404 & Error Handling
 app.use(notFoundHandler);

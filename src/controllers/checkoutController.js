@@ -1,9 +1,10 @@
 const { supabase } = require('../config/supabase');
+const { calculateDistanceFromStore } = require('./locationController');
 
 /**
  * Calculate checkout totals derived strictly from product prices in database
  * POST /api/checkout/calculate
- * Body: { deliveryMethod: 'pickup' | 'delivery', items: [{ productId, qty }] }
+ * Body: { deliveryMethod: 'pickup' | 'delivery', rentalDurationDays, deliveryLat, deliveryLng, items: [{ productId, qty }] }
  */
 async function calculateCheckout(req, res) {
   try {
@@ -12,6 +13,10 @@ async function calculateCheckout(req, res) {
       delivery_method,
       rentalDurationDays,
       rental_duration_days,
+      deliveryLat,
+      delivery_lat,
+      deliveryLng,
+      delivery_lng,
       items = [],
     } = req.body;
     const client = req.supabase || supabase;
@@ -41,7 +46,20 @@ async function calculateCheckout(req, res) {
     }
 
     const isDelivery = dMethod === 'delivery';
-    const deliveryFee = isDelivery ? 20000 : 0;
+    let deliveryFee = isDelivery ? 10000 : 0;
+    let deliveryDistanceKm = null;
+    let deliveryDurationText = null;
+
+    if (isDelivery) {
+      const lat = deliveryLat ?? delivery_lat;
+      const lng = deliveryLng ?? delivery_lng;
+      if (lat != null && lng != null && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))) {
+        const distInfo = await calculateDistanceFromStore(lat, lng);
+        deliveryFee = distInfo.deliveryFee;
+        deliveryDistanceKm = distInfo.distanceKm;
+        deliveryDurationText = distInfo.durationText;
+      }
+    }
 
     let subtotal = 0;
     let itemsCount = 0;
@@ -99,6 +117,8 @@ async function calculateCheckout(req, res) {
         deliveryMethod: isDelivery ? 'delivery' : 'pickup',
         rentalDurationDays: durationDays,
         deliveryFee,
+        deliveryDistanceKm,
+        deliveryDurationText,
         subtotal,
         total,
         itemsCount,
