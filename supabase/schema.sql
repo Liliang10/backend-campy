@@ -460,6 +460,8 @@ create or replace function public.submit_order_return(
 returns jsonb as $$
 declare
   v_order public.orders;
+  v_item record;
+  v_restored_from_items bool := false;
 begin
   if auth.uid() is null then
     raise exception 'Akses ditolak: pengguna belum login.';
@@ -501,6 +503,8 @@ create or replace function public.review_order_return(
 returns jsonb as $$
 declare
   v_order public.orders;
+  v_item record;
+  v_restored_from_items bool := false;
 begin
   if public.current_user_role() not in ('admin', 'super_admin', 'superadmin', 'petugas') then
     raise exception 'Hanya petugas yang dapat mengonfirmasi pengembalian.';
@@ -526,6 +530,26 @@ begin
          status = case when p_decision = 'approved' then 'completed' else 'active' end
    where id = p_order_id
    returning * into v_order;
+
+  -- Kembalikan stok produk saat pengembalian disetujui
+  if p_decision = 'approved' then
+    for v_item in
+      select product_id, qty
+        from public.order_items
+       where order_id = p_order_id
+    loop
+      update public.products
+         set stock = stock + coalesce(v_item.qty, 1)
+       where id = v_item.product_id;
+      v_restored_from_items := true;
+    end loop;
+
+    if not v_restored_from_items and v_order.product_name is not null then
+      update public.products
+         set stock = stock + greatest(coalesce(v_order.qty, 1), 1)
+       where name = v_order.product_name;
+    end if;
+  end if;
 
   return to_jsonb(v_order);
 end;

@@ -591,6 +591,51 @@ async function uploadReturnPhoto(req, res) {
   }
 }
 
+async function restoreOrderStock(client, orderId, fallbackOrder) {
+  let restored = false;
+  try {
+    const { data: orderItems } = await client
+      .from('order_items')
+      .select('product_id, qty')
+      .eq('order_id', orderId);
+
+    if (orderItems && orderItems.length > 0) {
+      for (const item of orderItems) {
+        const { data: prod } = await client
+          .from('products')
+          .select('stock')
+          .eq('id', item.product_id)
+          .maybeSingle();
+        if (prod) {
+          await client
+            .from('products')
+            .update({ stock: (prod.stock || 0) + (item.qty || 1) })
+            .eq('id', item.product_id);
+          restored = true;
+        }
+      }
+    }
+  } catch (e) {
+    console.warn('restoreOrderStock order_items warning:', e.message);
+  }
+
+  if (!restored && fallbackOrder?.product_name) {
+    try {
+      const { data: prod } = await client
+        .from('products')
+        .select('id, stock')
+        .eq('name', fallbackOrder.product_name)
+        .maybeSingle();
+      if (prod) {
+        await client
+          .from('products')
+          .update({ stock: (prod.stock || 0) + Math.max(fallbackOrder.qty || 1, 1) })
+          .eq('id', prod.id);
+      }
+    } catch (_) {}
+  }
+}
+
 async function reviewOrderReturn(req, res) {
   try {
     const id = normalizeOrderId(req.params.id);
@@ -629,6 +674,35 @@ async function reviewOrderReturn(req, res) {
       p_decision: decision,
     });
     if (error) {
+      const rpcMissing = error.code === 'PGRST202' || error.code === '42883' ||
+        (error.message && error.message.includes('function') && error.message.includes('does not exist'));
+      if (rpcMissing) {
+        const { data: updatedOrder, error: updErr } = await client
+          .from('orders')
+          .update({
+            return_status: decision,
+            status: decision === 'approved' ? 'completed' : 'active',
+          })
+          .eq('id', found.resolvedId)
+          .select()
+          .single();
+        if (updErr) {
+          return res.status(400).json({
+            success: false,
+            message: updErr.message || 'Gagal memproses konfirmasi pengembalian.',
+          });
+        }
+        if (decision === 'approved') {
+          await restoreOrderStock(client, found.resolvedId, updatedOrder);
+        }
+        return res.status(200).json({
+          success: true,
+          message: decision === 'approved'
+            ? 'Pengembalian berhasil dikonfirmasi dan stok dikembalikan.'
+            : 'Pengajuan pengembalian ditolak.',
+          data: updatedOrder,
+        });
+      }
       return res.status(400).json({
         success: false,
         message: error.message || 'Gagal memproses konfirmasi pengembalian.',
@@ -687,13 +761,15 @@ async function updateOrderStatus(req, res) {
       });
     }
 
-    const found = await findOrderById(client, id, 'id');
+    const found = await findOrderById(client, id, 'id, status, return_status, product_name, qty');
     if (!found.data) {
       return res.status(404).json({
         success: false,
         message: 'Pesanan tidak ditemukan atau Anda tidak memiliki izin.',
       });
     }
+
+    const previousOrder = found.data;
 
     let query = client
       .from('orders')
@@ -719,6 +795,15 @@ async function updateOrderStatus(req, res) {
         success: false,
         message: 'Pesanan tidak ditemukan atau Anda tidak memiliki izin.',
       });
+    }
+
+    // Kembalikan stok jika pesanan aktif dibatalkan/diselesaikan tanpa lewat review_order_return
+    if (
+      previousOrder.status === 'active' &&
+      ['completed', 'cancelled'].includes(targetStatus) &&
+      previousOrder.return_status !== 'approved'
+    ) {
+      await restoreOrderStock(client, found.resolvedId, previousOrder);
     }
 
     return res.status(200).json({
