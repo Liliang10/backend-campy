@@ -7,6 +7,9 @@ const { requireAuth, requireRole } = require('../middlewares/auth');
 router.use(requireAuth);
 router.use(requireRole('admin', 'super_admin', 'superadmin'));
 
+// Revenue recap (Super Admin only)
+router.get('/revenue', adminController.getRevenueSummary);
+
 // Admin CRUD
 router.get('/', adminController.getAdmins);
 router.post('/', adminController.createAdmin);

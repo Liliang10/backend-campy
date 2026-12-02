@@ -580,6 +580,93 @@ async function deletePetugas(req, res) {
   }
 }
 
+/**
+ * Get revenue recap for Super Admin
+ * GET /api/admins/revenue
+ * 1. Pendapatan Peminjaman: total order aktif/selesai (selain cancelled)
+ * 2. Pendapatan Denda: late_fee dari pengembalian yang sudah dikonfirmasi petugas (return_status = 'approved')
+ */
+async function getRevenueSummary(req, res) {
+  try {
+    const role = String(req.userRole || '').toLowerCase();
+    if (!['super_admin', 'superadmin'].includes(role)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Akses ditolak: hanya Super Admin yang dapat melihat rekap pendapatan.',
+      });
+    }
+
+    const client = req.supabase || supabase;
+    const { data: orders, error } = await client
+      .from('orders')
+      .select('id, product_name, subtotal, delivery_fee, total, status, return_status, late_hours, late_fee, date, created_at')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      return res.status(400).json({
+        success: false,
+        message: 'Gagal mengambil data pendapatan.',
+        error: error.message,
+      });
+    }
+
+    let rentalRevenue = 0;
+    let lateFeeRevenue = 0;
+    let rentalOrderCount = 0;
+    let lateReturnCount = 0;
+    const items = [];
+
+    for (const o of orders || []) {
+      const status = String(o.status || '').toLowerCase();
+      if (status === 'cancelled') continue;
+
+      const rentalAmount = Number(o.total || o.subtotal || 0);
+      const isReturnApproved = String(o.return_status || '').toLowerCase() === 'approved';
+      const confirmedLateFee = isReturnApproved ? Number(o.late_fee || 0) : 0;
+      const confirmedLateHours = isReturnApproved ? Number(o.late_hours || 0) : 0;
+
+      rentalRevenue += rentalAmount;
+      rentalOrderCount += 1;
+
+      if (confirmedLateFee > 0) {
+        lateFeeRevenue += confirmedLateFee;
+        lateReturnCount += 1;
+      }
+
+      items.push({
+        id: o.id,
+        productName: o.product_name || 'Item Campy',
+        date: o.date || '',
+        status: o.status,
+        returnStatus: o.return_status || 'not_submitted',
+        rentalAmount,
+        lateHours: confirmedLateHours,
+        lateFee: confirmedLateFee,
+        totalAmount: rentalAmount + confirmedLateFee,
+        createdAt: o.created_at,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        rentalRevenue,
+        lateFeeRevenue,
+        totalRevenue: rentalRevenue + lateFeeRevenue,
+        rentalOrderCount,
+        lateReturnCount,
+        items,
+      },
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: 'Gagal menghitung rekap pendapatan.',
+      error: err.message,
+    });
+  }
+}
+
 module.exports = {
   getAdmins,
   createAdmin,
@@ -589,4 +676,5 @@ module.exports = {
   createPetugas,
   updatePetugas,
   deletePetugas,
+  getRevenueSummary,
 };
