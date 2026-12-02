@@ -54,7 +54,7 @@ async function calculateCheckout(req, res) {
       const lat = deliveryLat ?? delivery_lat;
       const lng = deliveryLng ?? delivery_lng;
       if (lat != null && lng != null && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))) {
-        const distInfo = await calculateDistanceFromStore(lat, lng);
+        const distInfo = await calculateDistanceFromStore(lat, lng, client);
         deliveryFee = distInfo.deliveryFee;
         deliveryDistanceKm = distInfo.distanceKm;
         deliveryDurationText = distInfo.durationText;

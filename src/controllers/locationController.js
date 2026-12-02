@@ -1,10 +1,40 @@
 const https = require('https');
+const { supabase } = require('../config/supabase');
 
 const STORE_NAME = process.env.STORE_NAME || 'Campy Outdoor Store';
 const STORE_ADDRESS = process.env.STORE_ADDRESS || 'Jl. Campy No. 1, Jakarta';
 const STORE_LAT = Number.parseFloat(process.env.STORE_LAT || '-6.2088');
 const STORE_LNG = Number.parseFloat(process.env.STORE_LNG || '106.8456');
 const RATE_PER_10KM = Number.parseInt(process.env.DELIVERY_RATE_PER_10KM || '10000', 10);
+
+async function getActiveStoreConfig(client) {
+  const db = client || supabase;
+  try {
+    const { data, error } = await db
+      .from('store_settings')
+      .select('store_name, store_address, latitude, longitude, rate_per_10km')
+      .eq('id', 'default')
+      .maybeSingle();
+
+    if (!error && data) {
+      return {
+        name: data.store_name || STORE_NAME,
+        address: data.store_address || STORE_ADDRESS,
+        latitude: Number(data.latitude ?? STORE_LAT),
+        longitude: Number(data.longitude ?? STORE_LNG),
+        ratePer10Km: Number(data.rate_per_10km ?? RATE_PER_10KM),
+      };
+    }
+  } catch (_) {}
+
+  return {
+    name: STORE_NAME,
+    address: STORE_ADDRESS,
+    latitude: STORE_LAT,
+    longitude: STORE_LNG,
+    ratePer10Km: RATE_PER_10KM,
+  };
+}
 
 function getMapsKey() {
   return (process.env.GOOGLE_MAPS_API_KEY || '').trim();
@@ -80,17 +110,18 @@ function computeDeliveryFeeFromKm(distanceKm) {
  * Hitung jarak & ongkos kirim dari toko Campy ke titik pelanggan.
  * Prioritas: Google Distance Matrix API -> OSRM Driving Route (gratis) -> Haversine.
  */
-async function calculateDistanceFromStore(destLat, destLng) {
+async function calculateDistanceFromStore(destLat, destLng, client) {
   const lat = Number(destLat);
   const lng = Number(destLng);
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
     throw new Error('Koordinat tujuan (latitude/longitude) tidak valid.');
   }
 
+  const store = await getActiveStoreConfig(client);
   const apiKey = getMapsKey();
   if (apiKey) {
     try {
-      const url = `https://maps.googleapis.com/maps/api/distancematrix/json?origins=${STORE_LAT},${STORE_LNG}&destinations=${lat},${lng}&mode=driving&language=id&key=${encodeURIComponent(apiKey)}`;
+      const url = `https://maps.googleapis.com/maps/api/distancematrix/json?origins=${store.latitude},${store.longitude}&destinations=${lat},${lng}&mode=driving&language=id&key=${encodeURIComponent(apiKey)}`;
       const json = await fetchJson(url);
       const element = json?.rows?.[0]?.elements?.[0];
       if (json.status === 'OK' && element?.status === 'OK' && element.distance?.value != null) {
@@ -110,7 +141,7 @@ async function calculateDistanceFromStore(destLat, destLng) {
 
   // Gratis tanpa API Key: OSRM Driving Route
   try {
-    const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${STORE_LNG},${STORE_LAT};${lng},${lat}?overview=false`;
+    const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${store.longitude},${store.latitude};${lng},${lat}?overview=false`;
     const osrmJson = await fetchJson(osrmUrl);
     const route = osrmJson?.routes?.[0];
     if (osrmJson?.code === 'Ok' && route?.distance != null) {
@@ -127,7 +158,7 @@ async function calculateDistanceFromStore(destLat, destLng) {
     console.warn('OSRM fallback to Haversine:', e.message);
   }
 
-  const distanceKm = haversineDistanceKm(STORE_LAT, STORE_LNG, lat, lng);
+  const distanceKm = haversineDistanceKm(store.latitude, store.longitude, lat, lng);
   return {
     distanceKm,
     durationText: null,
@@ -139,18 +170,84 @@ async function calculateDistanceFromStore(destLat, destLng) {
 /**
  * GET /api/location/store
  */
-function getStoreInfo(req, res) {
+async function getStoreInfo(req, res) {
+  const store = await getActiveStoreConfig(req.supabase);
   return res.status(200).json({
     success: true,
     data: {
-      name: STORE_NAME,
-      address: STORE_ADDRESS,
-      latitude: STORE_LAT,
-      longitude: STORE_LNG,
-      ratePer10Km: RATE_PER_10KM,
+      name: store.name,
+      address: store.address,
+      latitude: store.latitude,
+      longitude: store.longitude,
+      ratePer10Km: store.ratePer10Km,
       hasGoogleMapsKey: Boolean(getMapsKey()),
     },
   });
+}
+
+/**
+ * PUT /api/location/store (Admin / Super Admin)
+ * Body: { address, latitude, longitude, name? }
+ */
+async function updateStoreLocation(req, res) {
+  try {
+    const { address, storeAddress, name, storeName } = req.body;
+    const lat = Number(req.body.latitude ?? req.body.lat);
+    const lng = Number(req.body.longitude ?? req.body.lng);
+    const resolvedAddress = String(address || storeAddress || '').trim();
+    const resolvedName = String(name || storeName || STORE_NAME).trim();
+
+    if (!resolvedAddress || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Alamat, latitude, dan longitude toko wajib diisi.',
+      });
+    }
+
+    const client = req.supabase || supabase;
+    const { data, error } = await client
+      .from('store_settings')
+      .upsert(
+        {
+          id: 'default',
+          store_name: resolvedName,
+          store_address: resolvedAddress,
+          latitude: lat,
+          longitude: lng,
+          rate_per_10km: RATE_PER_10KM,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'id' },
+      )
+      .select()
+      .single();
+
+    if (error) {
+      return res.status(400).json({
+        success: false,
+        message: 'Gagal menyimpan lokasi toko.',
+        error: error.message,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Lokasi toko Campy berhasil diperbarui.',
+      data: {
+        name: data.store_name,
+        address: data.store_address,
+        latitude: data.latitude,
+        longitude: data.longitude,
+        ratePer10Km: data.rate_per_10km,
+      },
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: 'Terjadi kesalahan saat menyimpan lokasi toko.',
+      error: err.message,
+    });
+  }
 }
 
 /**
@@ -340,6 +437,7 @@ async function calculateDelivery(req, res) {
 
 module.exports = {
   getStoreInfo,
+  updateStoreLocation,
   autocompleteAddress,
   getPlaceDetails,
   calculateDelivery,

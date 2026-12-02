@@ -323,7 +323,7 @@ async function createOrder(req, res) {
     let distInfo = null;
     if (dMethod === 'delivery' && parsedLat != null && parsedLng != null) {
       try {
-        distInfo = await calculateDistanceFromStore(parsedLat, parsedLng);
+        distInfo = await calculateDistanceFromStore(parsedLat, parsedLng, req.supabase);
       } catch (distErr) {
         console.warn('calculateDistanceFromStore warning:', distErr.message);
       }
