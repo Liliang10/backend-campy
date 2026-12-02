@@ -10,6 +10,49 @@ function normalizeOrderId(rawId) {
   return id;
 }
 
+/**
+ * Hitung denda keterlambatan:
+ * 50% dari harga pinjam (subtotal) bertambah setiap 1 jam keterlambatan
+ * setelah berakhirnya tanggal return_deadline (23:59:59 WIB).
+ */
+function calculateLateFeeInfo(order) {
+  const rentalPrice = Number(order?.subtotal || order?.total || 0);
+  const hourlyLateFee = Math.round(rentalPrice * 0.5);
+
+  if (order?.status !== 'active' || order?.return_status === 'approved') {
+    const storedHours = Number(order?.late_hours || 0);
+    const storedFee = Number(order?.late_fee || 0);
+    return {
+      isLate: storedHours > 0 || storedFee > 0,
+      lateHours: storedHours,
+      lateFee: storedFee,
+      hourlyLateFee,
+    };
+  }
+
+  const deadlineStr = order?.return_deadline ? String(order.return_deadline).slice(0, 10) : null;
+  if (!deadlineStr || !/^\d{4}-\d{2}-\d{2}$/.test(deadlineStr)) {
+    return { isLate: false, lateHours: 0, lateFee: 0, hourlyLateFee };
+  }
+
+  // Batas akhir: akhir hari return_deadline (00:00:00 WIB hari berikutnya)
+  const [y, m, d] = deadlineStr.split('-').map(Number);
+  const deadlineEndUtcMs = Date.UTC(y, m - 1, d + 1, 0, 0, 0) - 7 * 60 * 60 * 1000;
+  const diffMs = Date.now() - deadlineEndUtcMs;
+  if (diffMs <= 0) {
+    return { isLate: false, lateHours: 0, lateFee: 0, hourlyLateFee };
+  }
+
+  const lateHours = Math.ceil(diffMs / (60 * 60 * 1000));
+  const lateFee = lateHours * hourlyLateFee;
+  return {
+    isLate: true,
+    lateHours,
+    lateFee,
+    hourlyLateFee,
+  };
+}
+
 async function findOrderById(client, rawId, extraQuery) {
   const id = normalizeOrderId(rawId);
   const candidateIds = id.startsWith('#') ? [id, id.slice(1)] : [id, `#${id}`];
@@ -369,6 +412,7 @@ async function getOrders(req, res) {
 
     const mappedOrders = (data || []).map((o) => {
       const orderItems = itemsByOrder[o.id] || o.order_items || [];
+      const late = calculateLateFeeInfo(o);
       return {
         id: o.id,
         productName: o.product_name,
@@ -387,6 +431,10 @@ async function getOrders(req, res) {
         returnDeadline: o.return_deadline,
         returnPhotoUrl: o.return_photo_url,
         returnStatus: o.return_status || 'not_submitted',
+        lateHours: late.lateHours,
+        lateFee: late.lateFee,
+        hourlyLateFee: late.hourlyLateFee,
+        isLate: late.isLate,
         createdAt: o.created_at,
         items: orderItems.map((it) => ({
           id: it.id,
@@ -452,6 +500,8 @@ async function getOrderById(req, res) {
       if (itemRows) items = itemRows;
     } catch (_) {}
 
+    const late = calculateLateFeeInfo(data);
+
     return res.status(200).json({
       success: true,
       data: {
@@ -472,6 +522,10 @@ async function getOrderById(req, res) {
         returnDeadline: data.return_deadline,
         returnPhotoUrl: data.return_photo_url,
         returnStatus: data.return_status || 'not_submitted',
+        lateHours: late.lateHours,
+        lateFee: late.lateFee,
+        hourlyLateFee: late.hourlyLateFee,
+        isLate: late.isLate,
         createdAt: data.created_at,
         items: items.map((it) => ({
           id: it.id,
@@ -677,12 +731,23 @@ async function reviewOrderReturn(req, res) {
       const rpcMissing = error.code === 'PGRST202' || error.code === '42883' ||
         (error.message && error.message.includes('function') && error.message.includes('does not exist'));
       if (rpcMissing) {
+        const foundFull = await findOrderById(client, id, '*');
+        const lateInfo = decision === 'approved' && foundFull.data
+          ? calculateLateFeeInfo(foundFull.data)
+          : { lateHours: 0, lateFee: 0 };
+
+        const updatePayload = {
+          return_status: decision,
+          status: decision === 'approved' ? 'completed' : 'active',
+        };
+        if (decision === 'approved') {
+          updatePayload.late_hours = lateInfo.lateHours;
+          updatePayload.late_fee = lateInfo.lateFee;
+        }
+
         const { data: updatedOrder, error: updErr } = await client
           .from('orders')
-          .update({
-            return_status: decision,
-            status: decision === 'approved' ? 'completed' : 'active',
-          })
+          .update(updatePayload)
           .eq('id', found.resolvedId)
           .select()
           .single();
